@@ -44,6 +44,8 @@ export function dateLabel(iso) {
   const [, m, d] = iso.split('-').map(Number);
   return `${DAY_NAMES[weekday(iso)]}, ${MONTH_NAMES[m - 1].slice(0, 3)} ${d}`;
 }
+/** Which kind of trail work is usual on a date: summer is May through October. */
+export const usualSeason = (iso) => (iso.slice(5, 7) >= '05' && iso.slice(5, 7) <= '10' ? 'summer' : 'winter');
 /** A winter season is named by the year it starts in: Dec 2026 and Feb 2027 are both 2026. */
 export function seasonOf(iso) {
   const [y, m] = iso.split('-').map(Number);

@@ -4,6 +4,7 @@ import { parseAvailability } from '../js/availability.js';
 import { autoFill, countShifts, dayIssues, isAvailable, weeksBelowMin } from '../js/scheduler.js';
 import { cleanData, cleanGroomer, isWaiverName, waiverProblem, waiverState } from '../js/model.js';
 import { monthDates, weekday } from '../js/dates.js';
+import { formatHours, hoursOn, setHours, yearTotals } from '../js/hours.js';
 import { parseCsv, rowsToGroomers } from '../js/sheet.js';
 
 // Compact view: "Su Mo Tu We Th Fr Sa" as - (none), a, p, or b (both)
@@ -161,9 +162,35 @@ test('data saved before always-on days and expiry dates keeps everything', () =>
     maxPerWeek: 2, maxPerMonth: 5, needsReview: true, waivers: [{ signedOn: '2026-12-01', file: 'a.pdf' }, { signedOn: null, file: null }] };
   const days = { '2027-01-04': { period: 'pm', periodLocked: true, closed: false, note: 'hi', people: [{ id: 'a', locked: true }] } };
   const after = cleanData({ version: 1, groomers: [groomer], days });
-  assert.deepEqual(after, { version: 1, days,
-    groomers: [{ ...groomer, always: [], minPerWeek: null, waivers: groomer.waivers.map((w) => ({ ...w, expiresOn: null })) }] });
+  assert.deepEqual(after, { version: 1, days, hours: {},
+    groomers: [{ ...groomer, always: [], minPerWeek: null, seasons: ['winter'], waivers: groomer.waivers.map((w) => ({ ...w, expiresOn: null })) }] });
   assert.deepEqual(cleanData(JSON.parse(JSON.stringify(after))), after);
+});
+
+test('summer-only people are never scheduled for winter', () => {
+  const groomers = [person('A', EVERY), person('B', EVERY), person('S', EVERY, { seasons: ['summer'], always: [1], minPerWeek: 3 })];
+  const days = autoFill({ groomers, days: {}, month });
+  assert.ok(dates.every((d) => !days[d].people.some((p) => p.id === 'S')));
+  assert.equal(weeksBelowMin(groomers[2], days, month), 0);
+  assert.ok(!dayIssues('2027-01-04', days['2027-01-04'], new Map(groomers.map((g) => [g.id, g]))).some((i) => i.id === 'S'));
+});
+
+test('hours add up by season and calendar year', () => {
+  const hours = {};
+  setHours(hours, '2026-12-31', 'winter', [{ id: 'a', hours: 2 }]);
+  setHours(hours, '2027-01-01', 'winter', [{ id: 'a', hours: 1.25 }]);
+  setHours(hours, '2027-07-01', 'summer', [{ id: 'a', hours: 3.5 }, { id: 'b', hours: null }]);
+  setHours(hours, '2027-07-01', 'winter', [{ id: 'b', hours: 1 }]);
+  setHours(hours, '2027-07-01', 'summer', [{ id: 'a', hours: 4 }, { id: 'b', hours: null }]);
+  assert.deepEqual(hoursOn(hours, '2027-07-01', 'winter'), [{ id: 'b', season: 'winter', hours: 1 }]);
+  assert.deepEqual([...yearTotals(hours, 2027)], [['a', { winter: 1.25, summer: 4, total: 5.25 }], ['b', { winter: 1, summer: 0, total: 1 }]]);
+  assert.equal(formatHours(0.1 + 0.2), '0.3 h');
+
+  const groomers = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+  assert.deepEqual(cleanData({ groomers, hours }).hours, hours);
+  const bad = [{ id: 'gone', season: 'summer', hours: 1 }, { id: 'a', season: 'fall', hours: 1 }, null,
+    { id: 'a', season: 'summer', hours: 99 }, { id: 'a', season: 'summer', hours: 2 }];
+  assert.deepEqual(cleanData({ groomers, hours: { '2027-07-01': bad, nope: bad } }).hours, { '2027-07-01': [{ id: 'a', season: 'summer', hours: null }] });
 });
 
 test('cleans untrusted data', () => {

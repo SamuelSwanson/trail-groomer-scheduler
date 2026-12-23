@@ -42,16 +42,20 @@ export const guard = (action) => async (...args) => {
 
 /** onSubmit may return false to keep the dialog open. */
 export function dialog({ title, body, submit = 'Save', onSubmit, extra = [] }) {
+  let busy = false;
+  // Saving can take a moment online, so a second tap is ignored until the first one finishes.
+  const run = (action) => guard(async () => {
+    if (busy) return;
+    busy = true;
+    save.disabled = true;
+    try { if (await action() !== false) el.close(); } finally { busy = false; save.disabled = false; }
+  })();
+  const save = h('button', { type: 'submit', className: 'primary' }, submit);
   const el = h('dialog', { onclose: () => el.remove() },
-    h('form', { onsubmit: guard(async (event) => {
-      event.preventDefault();
-      if (await onSubmit() !== false) el.close();
-    }) },
+    h('form', { onsubmit: (event) => { event.preventDefault(); return run(onSubmit); } },
     h('h2', {}, title), h('div', { className: 'dialog-body' }, body),
-    h('footer', {}, extra.map(([label, action, className]) => button(label, guard(async () => {
-      if (await action() !== false) el.close();
-    }), className)), h('span', { className: 'spacer' }),
-    button('Cancel', () => el.close()), h('button', { type: 'submit', className: 'primary' }, submit))));
+    h('footer', {}, extra.map(([label, action, className]) => button(label, () => run(action), className)), h('span', { className: 'spacer' }),
+    button('Cancel', () => el.close()), save)));
   document.body.append(el);
   el.showModal();
   return el;

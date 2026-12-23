@@ -1,4 +1,4 @@
-// Saves everything in a folder the user picks. Nothing is sent over the network.
+// Saves everything in one folder: one the user picks on the computer, or one in their Google Drive (drive.js).
 //   data.json   groomers and schedule
 //   backups/    one copy of data.json per day it was changed
 //   waivers/    signed waiver files
@@ -35,6 +35,8 @@ export async function pickFolder() {
   await handleDb('readwrite', (s) => s.put(folder, 'folder'));
   return folder;
 }
+/** For copying out of a folder without switching to it. */
+export const pickFolderToCopy = () => window.showDirectoryPicker({ id: 'groomers', mode: 'read', startIn: 'documents' });
 /** Asking (ask = true) only works right after a click. */
 export async function hasAccess(folder, ask = false) {
   if (!folder.queryPermission) return true;
@@ -56,6 +58,30 @@ async function writeFile(folder, name, content) {
   const out = await handle.createWritable(); // written to a temporary file, then swapped in on close
   await out.write(content);
   await out.close();
+}
+
+/** Thrown when the saved data is newer than what this page has loaded. */
+export class ConflictError extends Error {}
+
+/** Copies the data and waivers into an empty folder. data.json goes last, so a copy that stops early can be run again. */
+export async function copyFolder(from, to, onProgress = () => {}) {
+  const data = await new Store(from).load();
+  if (!data) throw new Error('There is no data.json in that folder. Pick the folder the scheduler has been using.');
+  let waivers = null;
+  try { waivers = await from.getDirectoryHandle('waivers'); } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+  if (waivers) {
+    const target = await to.getDirectoryHandle('waivers', { create: true });
+    const done = new Set();
+    for await (const name of target.keys()) done.add(name);
+    const names = [];
+    for await (const name of waivers.keys()) if (isWaiverName(name) && !done.has(name)) names.push(name);
+    for (const [i, name] of names.entries()) {
+      onProgress(`Copying waiver ${i + 1} of ${names.length}…`);
+      await writeFile(target, name, await readFile(waivers, name));
+    }
+  }
+  onProgress('Copying the schedule…');
+  await new Store(to).save(data);
 }
 
 export class Store {
@@ -89,7 +115,7 @@ export class Store {
     const file = await readFile(this.#folder, DATA_FILE);
     const current = file && await file.text();
     if (current !== this.#savedText) {
-      throw new Error('The schedule was changed in another window. Reload this page before making more changes.');
+      throw new ConflictError('The schedule was changed somewhere else.');
     }
     if (current) await this.#backUp(current);
     await writeFile(this.#folder, DATA_FILE, text);

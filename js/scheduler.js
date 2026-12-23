@@ -1,5 +1,5 @@
 import { addDays, monthDates, weekday, weekStart } from './dates.js';
-import { CREW_SIZE, PERIODS, cleanDay, isAlwaysOn, waiverProblem } from './model.js';
+import { CREW_SIZE, PERIODS, cleanDay, isAlwaysOn, waiverProblem, worksIn } from './model.js';
 
 const PERIOD_KEYS = Object.keys(PERIODS);
 // alwaysOn outweighs a crew one person short: the always-on person matters more than a full crew.
@@ -8,7 +8,7 @@ const RESTARTS = 12;
 const MAX_PASSES = 20;
 
 export function isAvailable(g, date, period) {
-  if (g.status === 'out' || g.off.some((r) => date >= r.from && date <= r.to)) return false;
+  if (!worksIn(g, 'winter') || g.status === 'out' || g.off.some((r) => date >= r.from && date <= r.to)) return false;
   if (g.status === 'substitute' && !g.days.some((d) => d.am || d.pm)) return true;
   const day = g.days[weekday(date)];
   return period ? day[period] : day.am || day.pm;
