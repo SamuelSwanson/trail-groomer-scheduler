@@ -3,7 +3,7 @@ import { CREW_SIZE, PERIODS, cleanDay, isAlwaysOn, waiverProblem } from './model
 
 const PERIOD_KEYS = Object.keys(PERIODS);
 // alwaysOn outweighs a crew one person short: the always-on person matters more than a full crew.
-const COST = { alwaysOn: 30000, missing: 10000, lockedConflict: 60, backToBack: 15, share: 3, notPreferred: 4, morning: 1 };
+const COST = { alwaysOn: 30000, missing: 10000, belowMin: 300, lockedConflict: 60, backToBack: 15, share: 3, notPreferred: 4, morning: 1 };
 const RESTARTS = 12;
 const MAX_PASSES = 20;
 
@@ -44,6 +44,25 @@ export function countShifts(days, dates) {
   return counts;
 }
 
+/**
+ * How many days someone should work in the week starting on `sunday`: their minimum, or fewer when they
+ * can't work that many. Days outside the month or before `from` can't be filled, so they only count if worked. A week that runs into the next month is left for that month to finish.
+ */
+function weeklyGoal(g, sunday, days, month, from) {
+  if (!g.minPerWeek || g.status !== 'regular' || !addDays(sunday, 6).startsWith(month)) return 0;
+  const open = Array.from({ length: 7 }, (_, i) => addDays(sunday, i)).filter((d) => !days[d]?.closed
+    && (days[d]?.people?.some((p) => p.id === g.id) || (d.startsWith(month) && d >= from && isAvailable(g, d))));
+  return Math.min(g.minPerWeek, g.maxPerWeek ?? Infinity, open.length);
+}
+const weeksOf = (dates) => [...new Set(dates.map(weekStart))];
+/** The number of weeks, from the one containing `from` on, where someone works less than their minimum. */
+export function weeksBelowMin(g, days, month, from = '') {
+  return weeksOf(monthDates(month).filter((d) => d >= from)).filter((sunday) => {
+    const week = Array.from({ length: 7 }, (_, i) => addDays(sunday, i));
+    return (countShifts(days, week).get(g.id) ?? 0) < weeklyGoal(g, sunday, days, month, from);
+  }).length;
+}
+
 /** Small repeatable random generator, so the same input always gives the same schedule. */
 function seeded(seed) {
   let s = seed;
@@ -79,6 +98,8 @@ export function autoFill({ groomers, days, month, from = '' }) {
     always[d] = groomers.filter((g) => isAlwaysOn(g, d) && !locked[d].includes(g.id)
       && periodsFor(d).some((p) => isAvailable(g, d, p)));
   }
+  const goals = new Map(weeksOf(open).flatMap((sunday) => regulars
+    .map((g) => [`${sunday}|${g.id}`, weeklyGoal(g, sunday, days, month, from)]).filter(([, goal]) => goal > 0)));
   const difficulty = (d) => Math.max(...periodsFor(d).map((p) => pool[d][p].length));
 
   function solve(order) {
@@ -113,6 +134,7 @@ export function autoFill({ groomers, days, month, from = '' }) {
       if (g.preferred.length && !g.preferred.includes(weekday(d))) cost += COST.notPreferred;
       return cost;
     };
+    const belowMin = (g, d) => (week.get(`${weekStart(d)}|${g.id}`) ?? 0) < (goals.get(`${weekStart(d)}|${g.id}`) ?? 0);
     const underLimit = (g, d) => (month_.get(g.id) ?? 0) < (g.maxPerMonth ?? Infinity)
       && (week.get(`${weekStart(d)}|${g.id}`) ?? 0) < (g.maxPerWeek ?? Infinity);
 
@@ -123,7 +145,7 @@ export function autoFill({ groomers, days, month, from = '' }) {
       for (const p of periodsFor(d)) {
         const must = always[d].filter((g) => isAvailable(g, d, p)).slice(0, room(d));
         const picks = pool[d][p].filter((g) => !must.includes(g) && underLimit(g, d))
-          .map((g) => ({ id: g.id, cost: personCost(g, d) }))
+          .map((g) => ({ id: g.id, cost: personCost(g, d) - (belowMin(g, d) ? COST.belowMin : 0) }))
           .sort((a, b) => a.cost - b.cost)
           .slice(0, room(d) - must.length);
         const ids = [...locked[d], ...[...must, ...picks].map((x) => x.id)];
@@ -146,7 +168,18 @@ export function autoFill({ groomers, days, month, from = '' }) {
       if (now === previous) break;
       previous = now;
     }
-    const total = open.reduce((sum, d) => sum + improve(d), 0);
+    // Judge the finished month by the weeks still short, not by the discounts used to get there.
+    let total = 0;
+    for (const d of open) {
+      improve(d);
+      const without = crew[d];
+      place(d, locked[d]);
+      const discounts = without.filter((id) => !locked[d].includes(id) && !always[d].some((g) => g.id === id)
+        && belowMin(byId.get(id), d)).length;
+      place(d, without);
+      total += improve(d) + COST.belowMin * discounts;
+    }
+    for (const [key, goal] of goals) total += COST.belowMin * Math.max(0, goal - (week.get(key) ?? 0));
     return { crew, period, total };
   }
 

@@ -111,13 +111,16 @@ function dateRanges(source, season, prefix = '') {
  */
 export function parseAvailability(normal, red, season) {
   const all = `${normal} ${red}`;
-  const result = { status: 'regular', days: emptyWeek(), preferred: [], off: [], maxPerWeek: null };
+  const result = { status: 'regular', days: emptyWeek(), preferred: [], off: [], minPerWeek: null, maxPerWeek: null };
 
   if (/\bsubstitute\b/i.test(all)) result.status = 'substitute';
   if (/\bout (?:for|until)\b/i.test(all)) result.status = 'out';
 
-  const perWeek = all.match(/(?:\d\s*-\s*)?(\d)\s*days?\s*(?:\/|per|a)\s*week/i);
-  if (perWeek) result.maxPerWeek = Number(perWeek[1]) || null;
+  const perWeek = all.match(/(?:(\d)\s*-\s*)?(\d)\s*days?\s*(?:\/|per|a)\s*week/i);
+  if (perWeek) {
+    result.minPerWeek = Number(perWeek[1]) || null;
+    result.maxPerWeek = Number(perWeek[2]) || null;
+  }
 
   const UNTIL = new RegExp(`no grooming until(?: after)?\\s+(${DATE})`, 'gi');
   for (const m of all.matchAll(UNTIL)) {

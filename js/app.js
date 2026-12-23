@@ -1,6 +1,6 @@
 import { DAY_NAMES, dateLabel, isIso, monthDates, monthLabel, seasonOf, shiftMonth, today, weekday } from './dates.js';
 import { CREW_SIZE, PERIODS, STATUSES, WAIVERS, cleanData, cleanDay, cleanGroomer, hasAvailability, isAlwaysOn, waiverProblem, waiverState } from './model.js';
-import { autoFill, countShifts, dayIssues, isAvailable } from './scheduler.js';
+import { autoFill, countShifts, dayIssues, isAvailable, weeksBelowMin } from './scheduler.js';
 import { readSheets, rowsToGroomers } from './sheet.js';
 import { Store, canUseFolders, hasAccess, pickFolder, rememberedFolder } from './store.js';
 import { badge, button, check, dialog, field, guard, h, select, toast } from './ui.js';
@@ -130,8 +130,12 @@ function shiftCounts(dates, people) {
   const counts = countShifts(state.data.days, dates);
   const rows = [...people.values()].filter((g) => g.status === 'regular' || counts.has(g.id))
     .sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || a.name.localeCompare(b.name));
+  const belowMin = (g) => {
+    const weeks = weeksBelowMin(g, state.data.days, state.month, today());
+    return weeks > 0 && h('span', { className: 'flag' }, `⚠ Under ${g.minPerWeek} a week in ${weeks} week${weeks === 1 ? '' : 's'}`);
+  };
   return h('section', { className: 'counts no-print' }, h('h2', {}, 'Shifts this month'),
-    h('ul', {}, rows.map((g) => h('li', {}, g.name, h('b', {}, counts.get(g.id) ?? 0)))));
+    h('ul', {}, rows.map((g) => h('li', {}, h('span', {}, g.name, belowMin(g)), h('b', {}, counts.get(g.id) ?? 0)))));
 }
 
 async function fillMonth() {
@@ -205,6 +209,11 @@ function describeDays(g) {
   });
   return [...groups].map(([key, days]) => `${days.length === 7 ? 'Every day' : days.map((i) => DAY_NAMES[i]).join(', ')} ${key}`).join('; ');
 }
+function describeLimits({ minPerWeek: min, maxPerWeek: max }) {
+  if (!min && !max) return '';
+  const range = min && max ? (min === max ? `${min}` : `${min} to ${max}`) : min ? `At least ${min}` : `Up to ${max}`;
+  return `${range} day${(max ?? min) === 1 ? '' : 's'} a week`;
+}
 function describeOff(g) {
   const upcoming = g.off.filter((r) => r.to >= today());
   return upcoming.map((r) => (r.from === r.to ? dateLabel(r.from)
@@ -230,7 +239,7 @@ function groomersView() {
         h('tbody', {}, people.map((g) => h('tr', {},
           h('td', {}, h('b', {}, g.name), g.status !== 'regular' && badge(STATUSES[g.status], 'plain'), g.needsReview && badge('Check', 'warn')),
           h('td', {}, g.phone, h('br'), h('span', { className: 'muted' }, g.email)),
-          h('td', {}, describeDays(g), g.always.length > 0 && h('div', {}, h('b', {}, `Always on ${g.always.map((i) => DAY_NAMES[i]).join(', ')}`)),
+          h('td', {}, describeDays(g), describeLimits(g) && h('div', {}, describeLimits(g)), g.always.length > 0 && h('div', {}, h('b', {}, `Always on ${g.always.map((i) => DAY_NAMES[i]).join(', ')}`)),
             g.notes && h('div', { className: 'muted' }, `“${g.notes}”`)),
           h('td', {}, describeOff(g) || '–'),
           h('td', {}, g.waivers.map((w, i) => h('div', { className: 'waiver' },
@@ -289,8 +298,8 @@ function editGroomer(existing) {
     notes: h('textarea', { value: g.notes, rows: 2, maxLength: 1000 }),
   };
   const status = select(Object.entries(STATUSES), g.status);
-  const limit = (key) => input(key, { type: 'number', min: 1, max: 31, placeholder: 'No limit' });
-  const limits = { maxPerWeek: limit('maxPerWeek'), maxPerMonth: limit('maxPerMonth') };
+  const limit = (key, max, placeholder = 'No limit') => input(key, { type: 'number', min: 1, max, placeholder });
+  const limits = { minPerWeek: limit('minPerWeek', 7, 'No minimum'), maxPerWeek: limit('maxPerWeek', 7), maxPerMonth: limit('maxPerMonth', 31) };
   const grid = g.days.map((d, i) => ({
     am: h('input', { type: 'checkbox', checked: d.am, 'aria-label': `${DAY_NAMES[i]} morning` }),
     pm: h('input', { type: 'checkbox', checked: d.pm, 'aria-label': `${DAY_NAMES[i]} evening` }),
@@ -315,7 +324,8 @@ function editGroomer(existing) {
         h('tr', {}, h('td'), DAY_NAMES.map((n) => h('th', {}, n))),
         gridRow('Morning', 'am'), gridRow('Evening', 'pm'), gridRow('Prefers', 'prefer'), gridRow('Always on', 'always')),
       h('p', { className: 'muted' }, '"Always on" puts them on that day every week, such as for inspections, even past the limits below.'),
-      h('div', { className: 'grid' }, field('Most shifts per week', limits.maxPerWeek), field('Most shifts per month', limits.maxPerMonth))),
+      h('div', { className: 'grid' }, field('Days a week, at least', limits.minPerWeek), field('Days a week, at most', limits.maxPerWeek),
+        field('Days a month, at most', limits.maxPerMonth))),
       off.el,
       waivers.map(({ signedOn, expiresOn, upload }, i) => h('fieldset', {}, h('legend', {}, WAIVERS[i]),
         h('div', { className: 'grid' }, field('Date signed', signedOn), field('Expires on', expiresOn, 'Leave blank if it doesn\'t expire'),
@@ -333,6 +343,10 @@ function editGroomer(existing) {
       for (const [key, el] of Object.entries(inputs)) next[key] = el.value.trim();
       if (!next.name) { toast('Enter a name.', true); return false; }
       for (const [key, el] of Object.entries(limits)) next[key] = el.value ? Number(el.value) : null;
+      if (next.minPerWeek && next.maxPerWeek && next.minPerWeek > next.maxPerWeek) {
+        toast('Days a week: "at least" can\'t be more than "at most".', true);
+        return false;
+      }
       next.days = grid.map((d) => ({ am: d.am.checked, pm: d.pm.checked }));
       const checkedDays = (key) => grid.flatMap((d, i) => (d[key].checked ? [i] : []));
       next.always = checkedDays('always');

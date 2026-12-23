@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAvailability } from '../js/availability.js';
-import { autoFill, countShifts, dayIssues, isAvailable } from '../js/scheduler.js';
+import { autoFill, countShifts, dayIssues, isAvailable, weeksBelowMin } from '../js/scheduler.js';
 import { cleanData, cleanGroomer, isWaiverName, waiverProblem, waiverState } from '../js/model.js';
 import { monthDates, weekday } from '../js/dates.js';
 import { parseCsv, rowsToGroomers } from '../js/sheet.js';
@@ -37,6 +37,8 @@ test('reads dates off, limits, preferences and status', () => {
   assert.equal(parse('No grooming until after Jan. 7').off[0].to, '2027-01-07');
   assert.deepEqual(parse('available 2/28 weekend').off, []);
   assert.equal(parse('nights and weekends 1-2 days/week').maxPerWeek, 2);
+  assert.equal(parse('nights and weekends 1-2 days/week').minPerWeek, 1);
+  assert.equal(parse('evenings 2 days/week').minPerWeek, null);
   assert.deepEqual(parse('Flexible, Tuesdays are best').preferred, [2]);
   assert.equal(parse('', 'Substitute Only').status, 'substitute');
   assert.equal(parse('Out for the season').status, 'out');
@@ -122,6 +124,28 @@ test('an always-on person decides the time of day, and locked people stay', () =
   assert.deepEqual(days['2027-01-11'].people.map((p) => p.id), ['A', 'B']);
 });
 
+test('weekly minimums and maximums are both met', () => {
+  const groomers = [...'ABCDEFGH'].map((n) => person(n, EVERY)).concat(
+    person('M', EVERY, { minPerWeek: 3, maxPerWeek: 4 }), person('N', EVERY, { minPerWeek: 1, maxPerWeek: 1 }),
+    person('W', [6], { minPerWeek: 3 }), person('O', EVERY, { minPerWeek: 2, off: [{ from: '2027-01-10', to: '2027-01-16' }] }));
+  const days = autoFill({ groomers, days: {}, month });
+  assert.ok(dates.every((d) => days[d].people.length === 2));
+  for (const start of ['2027-01-03', '2027-01-10', '2027-01-17', '2027-01-24']) {
+    const counts = countShifts(days, dates.filter((d) => d >= start).slice(0, 7));
+    assert.ok(counts.get('M') >= 3 && counts.get('M') <= 4, `M ${start} ${counts.get('M')}`);
+    assert.equal(counts.get('N'), 1);
+    assert.equal(counts.get('W'), 1); // can only work Saturdays
+    assert.equal((counts.get('O') ?? 0) >= 2, start !== '2027-01-10');
+  }
+  // Jan 1-2 has only 4 places for the 6 shifts these minimums ask for, so check the full weeks.
+  for (const g of groomers) assert.equal(weeksBelowMin(g, days, month, '2027-01-03'), 0, g.name);
+  // On their own, a 3-day minimum is met by working both days of that short week.
+  const [a, b] = [person('A', EVERY, { minPerWeek: 3 }), person('B', EVERY)];
+  assert.equal(weeksBelowMin(a, autoFill({ groomers: [a, b], days: {}, month }), month), 0);
+  assert.equal(weeksBelowMin(groomers.find((g) => g.id === 'N'), {}, month), 5);
+  assert.equal(weeksBelowMin(groomers.find((g) => g.id === 'N'), {}, month, '2027-01-20'), 2);
+});
+
 test('waivers expire after their date', () => {
   const signed = { signedOn: '2026-01-05', expiresOn: '2027-01-05' };
   const g = person('A', EVERY, { waivers: [signed, { signedOn: '2026-01-05' }] });
@@ -138,7 +162,7 @@ test('data saved before always-on days and expiry dates keeps everything', () =>
   const days = { '2027-01-04': { period: 'pm', periodLocked: true, closed: false, note: 'hi', people: [{ id: 'a', locked: true }] } };
   const after = cleanData({ version: 1, groomers: [groomer], days });
   assert.deepEqual(after, { version: 1, days,
-    groomers: [{ ...groomer, always: [], waivers: groomer.waivers.map((w) => ({ ...w, expiresOn: null })) }] });
+    groomers: [{ ...groomer, always: [], minPerWeek: null, waivers: groomer.waivers.map((w) => ({ ...w, expiresOn: null })) }] });
   assert.deepEqual(cleanData(JSON.parse(JSON.stringify(after))), after);
 });
 

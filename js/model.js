@@ -60,6 +60,7 @@ export function cleanGroomer(raw = {}) {
     always: weekdays(raw.always),
     off: list(raw.off).filter((r) => isIso(r?.from) && isIso(r?.to) && r.from <= r.to)
       .map(({ from, to }) => ({ from, to })),
+    minPerWeek: cap(raw.minPerWeek),
     maxPerWeek: cap(raw.maxPerWeek),
     maxPerMonth: cap(raw.maxPerMonth),
     needsReview: Boolean(raw.needsReview),
