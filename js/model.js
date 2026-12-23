@@ -1,0 +1,76 @@
+// The shape of data.json, and the only place that data is cleaned after being read.
+import { isIso } from './dates.js';
+
+export const CREW_SIZE = 2;
+export const PERIODS = { am: 'Morning', pm: 'Evening' };
+/** Every groomer needs all of these. To rename or add one, change this list. */
+export const WAIVERS = ['Waiver 1', 'Waiver 2'];
+export const STATUSES = { regular: 'Regular', substitute: 'Substitute only', out: 'Out' };
+
+const text = (v, max = 500) => (typeof v === 'string' ? v.slice(0, max) : '');
+const list = (v) => (Array.isArray(v) ? v : []);
+const cap = (v) => (Number.isInteger(v) && v > 0 && v <= 31 ? v : null);
+const safeId = (v) => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : crypto.randomUUID());
+/** Waivers are opened by name from the waivers folder, so a name may not contain a path. */
+export const isWaiverName = (v) => typeof v === 'string'
+  && /^[\w-][\w .-]{0,150}\.(pdf|png|jpe?g)$/i.test(v);
+
+export const emptyWeek = () => Array.from({ length: 7 }, () => ({ am: false, pm: false }));
+export const hasAvailability = (g) => g.days.some((d) => d.am || d.pm);
+export const isSigned = (waiver) => Boolean(waiver.signedOn || waiver.file);
+/** Names of the waivers this groomer still has to sign. */
+export const missingWaivers = (g) => WAIVERS.filter((_, i) => !isSigned(g.waivers[i]));
+const cleanWaiver = (raw) => ({
+  signedOn: isIso(raw?.signedOn) ? raw.signedOn : null,
+  file: isWaiverName(raw?.file) ? raw.file : null,
+});
+
+export function cleanGroomer(raw = {}) {
+  const days = emptyWeek().map((_, i) => ({
+    am: Boolean(raw.days?.[i]?.am), pm: Boolean(raw.days?.[i]?.pm),
+  }));
+  return {
+    id: safeId(raw.id),
+    name: text(raw.name, 100).trim(),
+    phone: text(raw.phone, 60),
+    email: text(raw.email, 200),
+    emergency: text(raw.emergency, 200),
+    notes: text(raw.notes, 1000),
+    status: Object.hasOwn(STATUSES, raw.status) ? raw.status : 'regular',
+    days,
+    preferred: list(raw.preferred).filter((d) => Number.isInteger(d) && d >= 0 && d < 7),
+    off: list(raw.off).filter((r) => isIso(r?.from) && isIso(r?.to) && r.from <= r.to)
+      .map(({ from, to }) => ({ from, to })),
+    maxPerWeek: cap(raw.maxPerWeek),
+    maxPerMonth: cap(raw.maxPerMonth),
+    needsReview: Boolean(raw.needsReview),
+    // The first version of the app stored a single `waiver`; keep it as the first one.
+    waivers: WAIVERS.map((_, i) => cleanWaiver(raw.waivers?.[i] ?? (i === 0 ? raw.waiver : null))),
+  };
+}
+
+export function cleanDay(raw = {}) {
+  const seen = new Set();
+  return {
+    period: Object.hasOwn(PERIODS, raw.period) ? raw.period : null,
+    periodLocked: Boolean(raw.periodLocked),
+    closed: Boolean(raw.closed),
+    note: text(raw.note, 200),
+    people: list(raw.people)
+      .filter((p) => typeof p?.id === 'string' && !seen.has(p.id) && seen.add(p.id))
+      .slice(0, CREW_SIZE).map((p) => ({ id: p.id, locked: Boolean(p.locked) })),
+  };
+}
+
+export function cleanData(raw) {
+  const groomers = list(raw?.groomers).map(cleanGroomer).filter((g) => g.name);
+  const known = new Set(groomers.map((g) => g.id));
+  const days = {};
+  for (const [date, value] of Object.entries(raw?.days ?? {})) {
+    if (!isIso(date)) continue;
+    const day = cleanDay(value);
+    day.people = day.people.filter((p) => known.has(p.id));
+    days[date] = day;
+  }
+  return { version: 1, groomers, days };
+}

@@ -1,0 +1,8 @@
+# Never commit real groomer data: it has phone numbers, emails and waivers.
+node_modules/
+*.xlsx
+*.csv
+*.pdf
+data.json
+backups/
+waivers/
