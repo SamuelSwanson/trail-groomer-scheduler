@@ -1,5 +1,5 @@
 // The shape of data.json, and the only place that data is cleaned after being read.
-import { isIso } from './dates.js';
+import { addDays, isIso, weekday } from './dates.js';
 
 export const CREW_SIZE = 2;
 export const PERIODS = { am: 'Morning', pm: 'Evening' };
@@ -9,6 +9,7 @@ export const STATUSES = { regular: 'Regular', substitute: 'Substitute only', out
 
 const text = (v, max = 500) => (typeof v === 'string' ? v.slice(0, max) : '');
 const list = (v) => (Array.isArray(v) ? v : []);
+const weekdays = (v) => [...new Set(list(v))].filter((d) => Number.isInteger(d) && d >= 0 && d < 7);
 const cap = (v) => (Number.isInteger(v) && v > 0 && v <= 31 ? v : null);
 const safeId = (v) => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : crypto.randomUUID());
 /** Waivers are opened by name from the waivers folder, so a name may not contain a path. */
@@ -18,10 +19,27 @@ export const isWaiverName = (v) => typeof v === 'string'
 export const emptyWeek = () => Array.from({ length: 7 }, () => ({ am: false, pm: false }));
 export const hasAvailability = (g) => g.days.some((d) => d.am || d.pm);
 export const isSigned = (waiver) => Boolean(waiver.signedOn || waiver.file);
-/** Names of the waivers this groomer still has to sign. */
-export const missingWaivers = (g) => WAIVERS.filter((_, i) => !isSigned(g.waivers[i]));
+/** A waiver still counts on the day it expires. One with no expiry date never expires. */
+const isExpired = (waiver, date) => Boolean(waiver.expiresOn && waiver.expiresOn < date);
+const EXPIRES_SOON_DAYS = 30;
+/** "missing", "expired", "soon" (still good, but expiring within 30 days) or "good". */
+export function waiverState(waiver, date) {
+  if (!isSigned(waiver)) return 'missing';
+  if (isExpired(waiver, date)) return 'expired';
+  return isExpired(waiver, addDays(date, EXPIRES_SOON_DAYS)) ? 'soon' : 'good';
+}
+/** What is wrong with this groomer's waivers on a date, or '' when they are all good. */
+export function waiverProblem(g, date) {
+  const names = (state) => WAIVERS.filter((_, i) => waiverState(g.waivers[i], date) === state).join(' and ');
+  const missing = names('missing');
+  const expired = names('expired');
+  return [missing && `Needs ${missing}`, expired && `${expired} expired`].filter(Boolean).join('; ');
+}
+/** True when this groomer must be on every crew for that weekday, for example to do inspections. */
+export const isAlwaysOn = (g, date) => g.status !== 'out' && g.always.includes(weekday(date));
 const cleanWaiver = (raw) => ({
   signedOn: isIso(raw?.signedOn) ? raw.signedOn : null,
+  expiresOn: isIso(raw?.expiresOn) ? raw.expiresOn : null,
   file: isWaiverName(raw?.file) ? raw.file : null,
 });
 
@@ -38,7 +56,8 @@ export function cleanGroomer(raw = {}) {
     notes: text(raw.notes, 1000),
     status: Object.hasOwn(STATUSES, raw.status) ? raw.status : 'regular',
     days,
-    preferred: list(raw.preferred).filter((d) => Number.isInteger(d) && d >= 0 && d < 7),
+    preferred: weekdays(raw.preferred),
+    always: weekdays(raw.always),
     off: list(raw.off).filter((r) => isIso(r?.from) && isIso(r?.to) && r.from <= r.to)
       .map(({ from, to }) => ({ from, to })),
     maxPerWeek: cap(raw.maxPerWeek),

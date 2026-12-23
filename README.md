@@ -16,7 +16,9 @@ In a folder the user picks on their own computer. The page never uploads it.
 1. Choose a folder, then **Import sheet**. Red text is read as "can't groom."
 2. Open everyone marked **Check**, confirm their days, and save.
 3. On **Schedule**, pick a month and click **Auto-fill month**. Click any day to change it.
-4. **Print**, or choose "Save as PDF" in the print window to email it.
+4. If someone must work a certain day every week, such as for inspections, edit them and check **Always on** for that day. Then re-fill the month.
+5. Waivers can have an **Expires on** date. The schedule warns about any shift after that date, but never blocks it.
+6. **Print**, or choose "Save as PDF" in the print window to email it.
 
 ## Development
 There are no dependencies and no build step.

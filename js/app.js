@@ -1,5 +1,5 @@
 import { DAY_NAMES, dateLabel, isIso, monthDates, monthLabel, seasonOf, shiftMonth, today, weekday } from './dates.js';
-import { CREW_SIZE, PERIODS, STATUSES, WAIVERS, cleanData, cleanDay, cleanGroomer, hasAvailability, isSigned, missingWaivers } from './model.js';
+import { CREW_SIZE, PERIODS, STATUSES, WAIVERS, cleanData, cleanDay, cleanGroomer, hasAvailability, isAlwaysOn, waiverProblem, waiverState } from './model.js';
 import { autoFill, countShifts, dayIssues, isAvailable } from './scheduler.js';
 import { readSheets, rowsToGroomers } from './sheet.js';
 import { Store, canUseFolders, hasAccess, pickFolder, rememberedFolder } from './store.js';
@@ -77,7 +77,9 @@ function render() {
 function scheduleView() {
   const people = byId();
   const dates = monthDates(state.month);
-  const issues = new Map(dates.map((d) => [d, dayIssues(d, dayOf(d), people)]));
+  // Past days can't be fixed, so they are not flagged when someone becomes always-on later.
+  const issues = new Map(dates.map((d) => [d, dayIssues(d, dayOf(d), people)
+    .filter((i) => i.type !== 'always' || d >= today())]));
   const started = dates.some((d) => dayOf(d).people.length);
   const count = (type) => dates.filter((d) => issues.get(d).some((i) => i.type === type)).length;
   const unsigned = new Set(dates.flatMap((d) => issues.get(d).filter((i) => i.type === 'waiver').map((i) => i.id)));
@@ -95,7 +97,8 @@ function scheduleView() {
     started && h('div', { className: 'summary no-print' },
       count('gap') ? badge(`${plural(count('gap'), 'day')} short of ${CREW_SIZE} people`, 'bad') : badge('Every day is covered', 'good'),
       count('conflict') > 0 && badge(`${plural(count('conflict'), 'day')} with someone unavailable`, 'bad'),
-      unsigned.size > 0 && badge(`${plural(unsigned.size, 'scheduled groomer')} missing waivers`, 'warn')),
+      count('always') > 0 && badge(`${plural(count('always'), 'day')} missing an always-on person`, 'bad'),
+      unsigned.size > 0 && badge(`${plural(unsigned.size, 'scheduled groomer')} with missing or expired waivers`, 'warn')),
     h('div', { className: 'calendar' },
       DAY_NAMES.map((n) => h('div', { className: 'dow' }, n)),
       Array.from({ length: weekday(dates[0]) }, () => h('div', { className: 'blank' })),
@@ -120,6 +123,7 @@ function dayCell(date, day, issues, people, started) {
   has('conflict', id) && h('span', { className: 'flag no-print' }, 'Not available'),
   has('waiver', id) && h('span', { className: 'flag no-print' }, `⚠ ${has('waiver', id).text}`))),
   started && gap && h('span', { className: 'gap' }, gap.text),
+  started && issues.filter((i) => i.type === 'always').map((i) => h('span', { className: 'gap no-print' }, `⚠ ${i.text}`)),
   day.note && h('span', { className: 'note' }, day.note));
 }
 function shiftCounts(dates, people) {
@@ -153,7 +157,7 @@ function editDay(date) {
   for (const g of sorted()) {
     const key = !isAvailable(g, date) ? 'no' : g.status === 'substitute' ? 'sub' : 'free';
     const when = Object.keys(PERIODS).filter((p) => isAvailable(g, date, p)).map((p) => PERIODS[p].toLowerCase());
-    groups[key].push([g.id, `${g.name}${key !== 'no' && when.length === 1 ? ` (${when[0]} only)` : ''}${missingWaivers(g).length ? ' ⚠ missing waivers' : ''}`]);
+    groups[key].push([g.id, `${g.name}${key !== 'no' && when.length === 1 ? ` (${when[0]} only)` : ''}${isAlwaysOn(g, date) ? ' ★ always on' : ''}${waiverProblem(g, date) ? ` ⚠ ${waiverProblem(g, date)}` : ''}`]);
   }
   const slots = Array.from({ length: CREW_SIZE }, (_, i) => {
     const current = day.people[i];
@@ -209,7 +213,8 @@ function describeOff(g) {
 function groomersView() {
   const people = sorted();
   const review = people.filter((g) => g.needsReview).length;
-  const unsigned = people.filter((g) => missingWaivers(g).length).length;
+  const unsigned = people.filter((g) => waiverProblem(g, today())).length;
+  const expiring = people.filter((g) => g.waivers.some((w) => waiverState(w, today()) === 'soon')).length;
   const openEditor = (g) => () => editGroomer(g);
   return [
     h('div', { className: 'toolbar' }, h('h1', {}, 'Groomers'), h('span', { className: 'spacer' }),
@@ -218,22 +223,34 @@ function groomersView() {
       ? h('p', { className: 'empty' }, 'No groomers yet. Import the contact list (.xlsx or .csv) to get started.')
       : [h('div', { className: 'summary' },
         review > 0 && badge(`${review} to check after import`, 'warn'),
-        unsigned > 0 ? badge(`${unsigned} missing waivers`, 'warn') : badge('All waivers signed', 'good')),
+        unsigned > 0 ? badge(`${unsigned} with missing or expired waivers`, 'warn') : badge('All waivers signed', 'good'),
+        expiring > 0 && badge(`${expiring} with waivers expiring soon`, 'warn')),
       h('div', { className: 'table' }, h('table', {},
         h('thead', {}, h('tr', {}, ['Groomer', 'Contact', 'Can groom', 'Dates off', 'Waivers', ''].map((t) => h('th', {}, t)))),
         h('tbody', {}, people.map((g) => h('tr', {},
           h('td', {}, h('b', {}, g.name), g.status !== 'regular' && badge(STATUSES[g.status], 'plain'), g.needsReview && badge('Check', 'warn')),
           h('td', {}, g.phone, h('br'), h('span', { className: 'muted' }, g.email)),
-          h('td', {}, describeDays(g), g.notes && h('div', { className: 'muted' }, `“${g.notes}”`)),
+          h('td', {}, describeDays(g), g.always.length > 0 && h('div', {}, h('b', {}, `Always on ${g.always.map((i) => DAY_NAMES[i]).join(', ')}`)),
+            g.notes && h('div', { className: 'muted' }, `“${g.notes}”`)),
           h('td', {}, describeOff(g) || '–'),
           h('td', {}, g.waivers.map((w, i) => h('div', { className: 'waiver' },
-            badge(isSigned(w) ? `✓ ${WAIVERS[i]}${w.signedOn ? ` ${w.signedOn}` : ''}` : `⚠ ${WAIVERS[i]} not signed`, isSigned(w) ? 'good' : 'warn'),
+            waiverBadge(w, i),
             w.file && viewButton(w, i, 'View')))),
           h('td', {}, button('Edit', openEditor(g)))))))),
       ],
   ].flat();
 }
 
+function waiverBadge(w, i) {
+  const state = waiverState(w, today());
+  const label = {
+    missing: `⚠ ${WAIVERS[i]} not signed`,
+    expired: `⚠ ${WAIVERS[i]} expired ${w.expiresOn}`,
+    soon: `⚠ ${WAIVERS[i]} expires ${w.expiresOn}`,
+    good: `✓ ${WAIVERS[i]}${w.expiresOn ? ` until ${w.expiresOn}` : w.signedOn ? ` ${w.signedOn}` : ''}`,
+  }[state];
+  return badge(label, state === 'good' ? 'good' : 'warn');
+}
 const viewButton = (waiver, i, label) => h('button', {
   type: 'button', className: 'link', 'aria-label': `View ${WAIVERS[i]}`, onclick: guard(() => viewWaiver(waiver)),
 }, label);
@@ -278,11 +295,13 @@ function editGroomer(existing) {
     am: h('input', { type: 'checkbox', checked: d.am, 'aria-label': `${DAY_NAMES[i]} morning` }),
     pm: h('input', { type: 'checkbox', checked: d.pm, 'aria-label': `${DAY_NAMES[i]} evening` }),
     prefer: h('input', { type: 'checkbox', checked: g.preferred.includes(i), 'aria-label': `${DAY_NAMES[i]} preferred` }),
+    always: h('input', { type: 'checkbox', checked: g.always.includes(i), 'aria-label': `${DAY_NAMES[i]} always on` }),
   }));
   const gridRow = (label, key) => h('tr', {}, h('th', {}, label), grid.map((d) => h('td', {}, d[key])));
   const off = offEditor(g.off);
   const waivers = g.waivers.map((w) => ({
     signedOn: h('input', { type: 'date', value: w.signedOn ?? '' }),
+    expiresOn: h('input', { type: 'date', value: w.expiresOn ?? '' }),
     upload: h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg' }),
   }));
 
@@ -294,11 +313,12 @@ function editGroomer(existing) {
       field('Notes', inputs.notes),
       h('fieldset', {}, h('legend', {}, 'When they can groom'), h('table', { className: 'week' },
         h('tr', {}, h('td'), DAY_NAMES.map((n) => h('th', {}, n))),
-        gridRow('Morning', 'am'), gridRow('Evening', 'pm'), gridRow('Prefers', 'prefer')),
+        gridRow('Morning', 'am'), gridRow('Evening', 'pm'), gridRow('Prefers', 'prefer'), gridRow('Always on', 'always')),
+      h('p', { className: 'muted' }, '"Always on" puts them on that day every week, such as for inspections, even past the limits below.'),
       h('div', { className: 'grid' }, field('Most shifts per week', limits.maxPerWeek), field('Most shifts per month', limits.maxPerMonth))),
       off.el,
-      waivers.map(({ signedOn, upload }, i) => h('fieldset', {}, h('legend', {}, WAIVERS[i]),
-        h('div', { className: 'grid' }, field('Date signed', signedOn),
+      waivers.map(({ signedOn, expiresOn, upload }, i) => h('fieldset', {}, h('legend', {}, WAIVERS[i]),
+        h('div', { className: 'grid' }, field('Date signed', signedOn), field('Expires on', expiresOn, 'Leave blank if it doesn\'t expire'),
           field(g.waivers[i].file ? 'Replace file' : 'Attach signed copy', upload, 'PDF, JPG, or PNG')),
         g.waivers[i].file && viewButton(g.waivers[i], i, 'View current file'))),
     ],
@@ -314,12 +334,25 @@ function editGroomer(existing) {
       if (!next.name) { toast('Enter a name.', true); return false; }
       for (const [key, el] of Object.entries(limits)) next[key] = el.value ? Number(el.value) : null;
       next.days = grid.map((d) => ({ am: d.am.checked, pm: d.pm.checked }));
-      next.preferred = grid.flatMap((d, i) => (d.prefer.checked ? [i] : []));
+      const checkedDays = (key) => grid.flatMap((d, i) => (d[key].checked ? [i] : []));
+      next.always = checkedDays('always');
+      const anyDay = next.status === 'substitute' && !hasAvailability(next);
+      const unavailable = next.always.filter((i) => !anyDay && !next.days[i].am && !next.days[i].pm);
+      if (unavailable.length) {
+        toast(`Also check Morning or Evening for ${unavailable.map((i) => DAY_NAMES[i]).join(', ')}, since they are always on then.`, true);
+        return false;
+      }
+      if (waivers.some((w) => w.signedOn.value && w.expiresOn.value && w.expiresOn.value < w.signedOn.value)) {
+        toast('Check the waiver dates: a waiver can\'t expire before it was signed.', true);
+        return false;
+      }
+      next.preferred = checkedDays('prefer');
       next.waivers = [];
-      for (const [i, { signedOn, upload }] of waivers.entries()) {
+      for (const [i, { signedOn, expiresOn, upload }] of waivers.entries()) {
         const [file] = upload.files;
         next.waivers.push({
           signedOn: signedOn.value || null,
+          expiresOn: expiresOn.value || null,
           file: file ? await state.store.addWaiver(next, WAIVERS[i], file) : g.waivers[i].file,
         });
       }

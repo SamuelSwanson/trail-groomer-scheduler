@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAvailability } from '../js/availability.js';
 import { autoFill, countShifts, dayIssues, isAvailable } from '../js/scheduler.js';
-import { cleanData, cleanGroomer, isWaiverName } from '../js/model.js';
+import { cleanData, cleanGroomer, isWaiverName, waiverProblem, waiverState } from '../js/model.js';
 import { monthDates, weekday } from '../js/dates.js';
 import { parseCsv, rowsToGroomers } from '../js/sheet.js';
 
@@ -90,6 +90,56 @@ test('a missing waiver warns but does not block scheduling', () => {
   assert.deepEqual(check('B', 'C'), ['Needs Waiver 2']);
   // Data saved by the first version had one waiver.
   assert.equal(cleanGroomer({ name: 'Old', waiver: { file: 'old.pdf' } }).waivers[0].file, 'old.pdf');
+});
+
+test('an always-on person works that weekday every week', () => {
+  const inspector = person('I', EVERY, { always: [1], maxPerWeek: 1, off: [{ from: '2027-01-11', to: '2027-01-11' }] });
+  const groomers = [...'ABCDEF'].map((n) => person(n, EVERY)).concat(inspector);
+  const days = autoFill({ groomers, days: {}, month });
+  const worked = dates.filter((d) => days[d].people.some((p) => p.id === 'I'));
+  for (const d of ['2027-01-04', '2027-01-18', '2027-01-25']) assert.ok(worked.includes(d), d);
+  assert.ok(!worked.includes('2027-01-11'));
+  assert.ok(dates.every((d) => days[d].people.length === 2));
+  // The weekly limit is saved for the always-on day.
+  assert.ok(!worked.some((d) => d > '2027-01-17' && d < '2027-01-30' && weekday(d) !== 1));
+
+  const all = new Map(groomers.map((g) => [g.id, g]));
+  const issues = (d, ...ids) => dayIssues(d, { period: 'pm', people: ids.map((id) => ({ id })) }, all)
+    .filter((i) => i.type === 'always').map((i) => i.text);
+  assert.deepEqual(issues('2027-01-04', 'A', 'B'), ['I should be on']);
+  assert.deepEqual(issues('2027-01-11', 'A', 'B'), ['I is off (always-on day)']);
+  assert.deepEqual(issues('2027-01-04', 'A', 'I'), []);
+  assert.deepEqual(issues('2027-01-05', 'A', 'B'), []);
+});
+
+test('an always-on person decides the time of day, and locked people stay', () => {
+  const inspector = cleanGroomer({ id: 'I', name: 'I', always: [1], days: EVERY.map(() => ({ am: true, pm: false })) });
+  const groomers = [person('A', EVERY), person('B', EVERY), inspector];
+  const before = { '2027-01-11': { period: 'pm', people: [{ id: 'A', locked: true }, { id: 'B', locked: true }] } };
+  const days = autoFill({ groomers, days: before, month });
+  assert.equal(days['2027-01-04'].period, 'am');
+  assert.deepEqual(days['2027-01-04'].people.map((p) => p.id), ['I']);
+  assert.deepEqual(days['2027-01-11'].people.map((p) => p.id), ['A', 'B']);
+});
+
+test('waivers expire after their date', () => {
+  const signed = { signedOn: '2026-01-05', expiresOn: '2027-01-05' };
+  const g = person('A', EVERY, { waivers: [signed, { signedOn: '2026-01-05' }] });
+  assert.equal(waiverProblem(g, '2027-01-05'), '');
+  assert.equal(waiverProblem(g, '2027-01-06'), 'Waiver 1 expired');
+  assert.deepEqual(['2026-12-05', '2026-12-07', '2027-01-06'].map((d) => waiverState(g.waivers[0], d)), ['good', 'soon', 'expired']);
+  assert.equal(waiverState(g.waivers[1], '2099-01-01'), 'good');
+});
+
+test('data saved before always-on days and expiry dates keeps everything', () => {
+  const groomer = { id: 'a', name: 'A', phone: '1', email: 'a@b.c', emergency: 'E', notes: 'N', status: 'substitute',
+    days: EVERY.map((i) => ({ am: i === 1, pm: true })), preferred: [2], off: [{ from: '2027-01-01', to: '2027-01-02' }],
+    maxPerWeek: 2, maxPerMonth: 5, needsReview: true, waivers: [{ signedOn: '2026-12-01', file: 'a.pdf' }, { signedOn: null, file: null }] };
+  const days = { '2027-01-04': { period: 'pm', periodLocked: true, closed: false, note: 'hi', people: [{ id: 'a', locked: true }] } };
+  const after = cleanData({ version: 1, groomers: [groomer], days });
+  assert.deepEqual(after, { version: 1, days,
+    groomers: [{ ...groomer, always: [], waivers: groomer.waivers.map((w) => ({ ...w, expiresOn: null })) }] });
+  assert.deepEqual(cleanData(JSON.parse(JSON.stringify(after))), after);
 });
 
 test('cleans untrusted data', () => {

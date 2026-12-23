@@ -1,8 +1,9 @@
 import { addDays, monthDates, weekday, weekStart } from './dates.js';
-import { CREW_SIZE, PERIODS, cleanDay, missingWaivers } from './model.js';
+import { CREW_SIZE, PERIODS, cleanDay, isAlwaysOn, waiverProblem } from './model.js';
 
 const PERIOD_KEYS = Object.keys(PERIODS);
-const COST = { missing: 10000, lockedConflict: 60, backToBack: 15, share: 3, notPreferred: 4, morning: 1 };
+// alwaysOn outweighs a crew one person short: the always-on person matters more than a full crew.
+const COST = { alwaysOn: 30000, missing: 10000, lockedConflict: 60, backToBack: 15, share: 3, notPreferred: 4, morning: 1 };
 const RESTARTS = 12;
 const MAX_PASSES = 20;
 
@@ -23,8 +24,12 @@ export function dayIssues(date, day, groomersById) {
     const g = groomersById.get(id);
     if (!g) continue;
     if (!isAvailable(g, date, day.period)) issues.push({ type: 'conflict', id, text: `${g.name} is not available` });
-    const unsigned = missingWaivers(g);
-    if (unsigned.length) issues.push({ type: 'waiver', id, text: `Needs ${unsigned.join(' and ')}` });
+    const waiver = waiverProblem(g, date);
+    if (waiver) issues.push({ type: 'waiver', id, text: waiver });
+  }
+  for (const g of groomersById.values()) {
+    if (!isAlwaysOn(g, date) || day.people.some((p) => p.id === g.id)) continue;
+    issues.push({ type: 'always', id: g.id, text: isAvailable(g, date) ? `${g.name} should be on` : `${g.name} is off (always-on day)` });
   }
   return issues;
 }
@@ -49,7 +54,7 @@ function seeded(seed) {
 }
 
 /**
- * Fills a month. Locked people, closed days, and days before `from` are kept.
+ * Fills a month. People who are always on a weekday go first, even past their shift limits. Locked people, closed days, and days before `from` are kept.
  * Returns new entries for that month's dates; it does not change `days`.
  */
 export function autoFill({ groomers, days, month, from = '' }) {
@@ -60,6 +65,7 @@ export function autoFill({ groomers, days, month, from = '' }) {
   const open = dates.filter((d) => d >= from && !start[d].closed);
   const pool = {};
   const locked = {};
+  const always = {};
   for (const d of open) {
     locked[d] = start[d].people.filter((p) => p.locked).map((p) => p.id);
     pool[d] = {};
@@ -68,6 +74,11 @@ export function autoFill({ groomers, days, month, from = '' }) {
     }
   }
   const periodsFor = (d) => (start[d].periodLocked && start[d].period ? [start[d].period] : PERIOD_KEYS);
+  const room = (d) => Math.max(0, CREW_SIZE - locked[d].length);
+  for (const d of open) {
+    always[d] = groomers.filter((g) => isAlwaysOn(g, d) && !locked[d].includes(g.id)
+      && periodsFor(d).some((p) => isAvailable(g, d, p)));
+  }
   const difficulty = (d) => Math.max(...periodsFor(d).map((p) => pool[d][p].length));
 
   function solve(order) {
@@ -91,7 +102,8 @@ export function autoFill({ groomers, days, month, from = '' }) {
       ids.forEach((id) => bump(d, id, 1));
     };
     for (const d of Object.keys(crew)) crew[d].forEach((id) => bump(d, id, 1));
-    open.forEach((d) => place(d, locked[d]));
+    // Placing always-on people up front saves their limited shifts for the days they must work.
+    open.forEach((d) => place(d, [...locked[d], ...always[d].slice(0, room(d)).map((g) => g.id)]));
 
     const personCost = (g, d) => {
       const count = month_.get(g.id) ?? 0;
@@ -109,13 +121,15 @@ export function autoFill({ groomers, days, month, from = '' }) {
       place(d, locked[d]);
       let best = null;
       for (const p of periodsFor(d)) {
-        const picks = pool[d][p].filter((g) => underLimit(g, d))
+        const must = always[d].filter((g) => isAvailable(g, d, p)).slice(0, room(d));
+        const picks = pool[d][p].filter((g) => !must.includes(g) && underLimit(g, d))
           .map((g) => ({ id: g.id, cost: personCost(g, d) }))
           .sort((a, b) => a.cost - b.cost)
-          .slice(0, Math.max(0, CREW_SIZE - locked[d].length));
-        const ids = [...locked[d], ...picks.map((x) => x.id)];
+          .slice(0, room(d) - must.length);
+        const ids = [...locked[d], ...[...must, ...picks].map((x) => x.id)];
         const conflicts = locked[d].filter((id) => byId.has(id) && !isAvailable(byId.get(id), d, p)).length;
         const cost = picks.reduce((sum, x) => sum + x.cost, 0)
+          + COST.alwaysOn * (always[d].length - must.length)
           + COST.missing * Math.max(0, CREW_SIZE - ids.length)
           + COST.lockedConflict * conflicts + (p === 'am' ? COST.morning : 0);
         if (!best || cost < best.cost) best = { cost, ids, p };
